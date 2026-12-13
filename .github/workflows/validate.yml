@@ -1,0 +1,66 @@
+name: Validate Skill
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: Skill, Scripts & Installer Checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install PyYAML for OpenAPI validation
+        run: python -m pip install --quiet pyyaml
+
+      - name: Run repository & skill validation suite
+        run: python tests/validate_skill.py
+
+      - name: Check Bash and Node script syntax
+        run: |
+          bash -n install.sh
+          bash -n .agents/skills/pro-web-app-builder/scripts/preflight.sh
+          bash -n .agents/skills/pro-web-app-builder/scripts/check-secrets.sh
+          node --check .agents/skills/pro-web-app-builder/scripts/verify-links.mjs
+
+      - name: Run preflight checks
+        run: bash .agents/skills/pro-web-app-builder/scripts/preflight.sh --ci
+
+      - name: Run secret pattern scan
+        run: bash .agents/skills/pro-web-app-builder/scripts/check-secrets.sh --ci
+
+      - name: Verify internal Markdown links and anchors
+        run: node .agents/skills/pro-web-app-builder/scripts/verify-links.mjs --root . --skip-external --ci
+
+      - name: Verify release report generator
+        run: |
+          python .agents/skills/pro-web-app-builder/scripts/release-report.py --version 1.0.0 --format json > /tmp/release.json
+          python -c "import json; d = json.load(open('/tmp/release.json', encoding='utf-8')); assert d['version'] == '1.0.0'"
+
+      - name: Test cross-platform bash installer
+        run: |
+          TMP_AGY=$(mktemp -d)
+          TMP_CLAUDE=$(mktemp -d)
+          bash install.sh --project "$TMP_AGY" --target antigravity
+          test -f "$TMP_AGY/.agents/skills/pro-web-app-builder/SKILL.md"
+          bash install.sh --project "$TMP_CLAUDE" --target claude
+          test -f "$TMP_CLAUDE/.claude/skills/pro-web-app-builder/SKILL.md"
+          rm -rf "$TMP_AGY" "$TMP_CLAUDE"

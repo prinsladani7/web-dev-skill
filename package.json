@@ -1,0 +1,22 @@
+{
+  "name": "web-dev-skill",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Google Antigravity & Claude Code Agent Skill (pro-web-app-builder) for planning, designing, building, securing, testing, and operating web applications.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/prinsladani7/web-dev-skill.git"
+  },
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "validate": "python tests/validate_skill.py",
+    "check:links": "node .agents/skills/pro-web-app-builder/scripts/verify-links.mjs --root . --skip-external --ci",
+    "check:links:all": "node .agents/skills/pro-web-app-builder/scripts/verify-links.mjs --root . --ci",
+    "check:secrets": "bash .agents/skills/pro-web-app-builder/scripts/check-secrets.sh --ci",
+    "preflight": "bash .agents/skills/pro-web-app-builder/scripts/preflight.sh --ci",
+    "release-report": "python .agents/skills/pro-web-app-builder/scripts/release-report.py"
+  }
+}

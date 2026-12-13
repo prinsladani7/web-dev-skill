@@ -1,0 +1,2072 @@
+openapi: 3.1.0
+info:
+  title: Team Workspace Collaboration Platform API
+  version: 1.0.0
+  description: |
+    REST API for Team Workspace — real-time collaborative documents, tasks, chat, and files.
+
+    **Authentication**: Bearer token (Supabase JWT) in `Authorization` header.
+    **Rate Limits**: 100 req/min/user, 1000 req/min/IP. Auth endpoints: 5 req/min/IP.
+    **Errors**: RFC 7807 Problem Details format.
+    **Idempotency**: `Idempotency-Key` header required for all mutating operations.
+  contact:
+    name: Platform Engineering
+    email: platform@teamworkspace.app
+    url: https://github.com/org/team-workspace
+  license:
+    name: Proprietary
+    url: https://teamworkspace.app/terms
+servers:
+  - url: https://api.teamworkspace.app/v1
+    description: Production
+  - url: https://api-staging.teamworkspace.app/v1
+    description: Staging
+  - url: http://localhost:3000/api/v1
+    description: Local development
+
+security:
+  - BearerAuth: []
+
+tags:
+  - name: Workspaces
+    description: Workspace management and membership
+  - name: Documents
+    description: Collaborative documents
+  - name: Tasks
+    description: Task boards and items
+  - name: Comments
+    description: Threaded comments on documents and tasks
+  - name: Files
+    description: File upload and management
+  - name: Search
+    description: Full-text search across workspace content
+  - name: Notifications
+    description: In-app and push notifications
+  - name: Members
+    description: Workspace member management
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: "Supabase JWT token. Include in `Authorization: Bearer <token>` header."
+
+  parameters:
+    WorkspaceIdParam:
+      name: workspaceId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Workspace UUID
+      example: "550e8400-e29b-41d4-a716-446655440000"
+    DocumentIdParam:
+      name: documentId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Document UUID
+    TaskIdParam:
+      name: taskId
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Task UUID
+    IdempotencyKeyHeader:
+      name: Idempotency-Key
+      in: header
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: Unique key for idempotent requests. Store and retry with same key.
+      example: "550e8400-e29b-41d4-a716-446655440001"
+    CursorParam:
+      name: cursor
+      in: query
+      required: false
+      schema:
+        type: string
+      description: Opaque cursor for next page
+    LimitParam:
+      name: limit
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+      description: Number of items per page
+
+  schemas:
+    # ==========================================
+    # Common / Base Schemas
+    # ==========================================
+    ProblemDetails:
+      type: object
+      required: [type, title, status, instance]
+      properties:
+        type:
+          type: string
+          format: uri
+          description: URI reference identifying the problem type
+          example: "https://api.teamworkspace.app/errors/validation-failed"
+        title:
+          type: string
+          description: Short, human-readable summary
+          example: "Validation Failed"
+        status:
+          type: integer
+          format: int32
+          minimum: 400
+          maximum: 599
+          description: HTTP status code
+          example: 400
+        detail:
+          type: string
+          description: Human-readable explanation specific to this occurrence
+          example: "Workspace name must be unique"
+        instance:
+          type: string
+          format: uri
+          description: URI reference identifying the specific occurrence
+          example: "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000"
+        errors:
+          type: array
+          items:
+            $ref: '#/components/schemas/ValidationError'
+        request_id:
+          type: string
+          format: uuid
+          description: Unique request identifier for tracing
+          example: "req_550e8400-e29b-41d4-a716-446655440002"
+
+    ValidationError:
+      type: object
+      required: [field, code, message]
+      properties:
+        field:
+          type: string
+          description: Field name (dot notation for nested)
+          example: "name"
+        code:
+          type: string
+          description: Machine-readable error code
+          enum: [required, invalid_format, too_long, too_short, not_unique, invalid_value, forbidden]
+          example: "not_unique"
+        message:
+          type: string
+          description: Human-readable message
+          example: "Workspace name already exists"
+
+    PaginationParams:
+      type: object
+      properties:
+        cursor:
+          type: string
+          description: Opaque cursor for next page
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 100
+          default: 20
+          description: Number of items per page
+      description: Cursor-based pagination (no offset)
+
+    PaginatedResponse:
+      type: object
+      required: [data, next_cursor, has_more]
+      properties:
+        data:
+          type: array
+          items:
+            type: object
+        next_cursor:
+          type: string
+          nullable: true
+          description: Cursor for next page, null if no more
+        has_more:
+          type: boolean
+          description: Whether more items exist
+
+    Timestamp:
+      type: string
+      format: date-time
+      description: ISO 8601 timestamp in UTC
+      example: "2024-01-15T10:30:00Z"
+
+    UUID:
+      type: string
+      format: uuid
+      example: "550e8400-e29b-41d4-a716-446655440000"
+
+    # ==========================================
+    # Workspace Schemas
+    # ==========================================
+    Workspace:
+      type: object
+      required: [id, name, slug, owner_id, plan, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+          example: "Acme Product Team"
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]+$'
+          minLength: 3
+          maxLength: 50
+          example: "acme-product-team"
+        description:
+          type: string
+          maxLength: 500
+          nullable: true
+        owner_id:
+          $ref: '#/components/schemas/UUID'
+          description: User ID of workspace owner
+        plan:
+          type: string
+          enum: [free, pro, enterprise]
+          default: free
+        settings:
+          $ref: '#/components/schemas/WorkspaceSettings'
+        member_count:
+          type: integer
+          minimum: 0
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    WorkspaceSettings:
+      type: object
+      properties:
+        allow_public_sharing:
+          type: boolean
+          default: false
+        require_mfa_for_admins:
+          type: boolean
+          default: true
+        session_timeout_minutes:
+          type: integer
+          minimum: 15
+          maximum: 10080
+          default: 480
+        allowed_email_domains:
+          type: array
+          items:
+            type: string
+            format: hostname
+          default: []
+
+    CreateWorkspaceRequest:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        slug:
+          type: string
+          pattern: '^[a-z0-9-]+$'
+          minLength: 3
+          maxLength: 50
+        description:
+          type: string
+          maxLength: 500
+
+    UpdateWorkspaceRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        description:
+          type: string
+          maxLength: 500
+        settings:
+          $ref: '#/components/schemas/WorkspaceSettings'
+
+    WorkspaceMember:
+      type: object
+      required: [id, workspace_id, user_id, role, joined_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        user_id:
+          $ref: '#/components/schemas/UUID'
+        role:
+          type: string
+          enum: [owner, admin, member, viewer]
+        invited_by:
+          $ref: '#/components/schemas/UUID'
+        joined_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    InviteMemberRequest:
+      type: object
+      required: [email, role]
+      properties:
+        email:
+          type: string
+          format: email
+        role:
+          type: string
+          enum: [admin, member, viewer]
+          default: member
+        message:
+          type: string
+          maxLength: 500
+
+    UpdateMemberRoleRequest:
+      type: object
+      required: [role]
+      properties:
+        role:
+          type: string
+          enum: [admin, member, viewer]
+
+    # ==========================================
+    # Document Schemas
+    # ==========================================
+    Document:
+      type: object
+      required: [id, workspace_id, title, owner_id, created_at, updated_at, version]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        content:
+          type: string
+          description: ProseMirror JSON content (nullable for list views)
+          nullable: true
+        owner_id:
+          $ref: '#/components/schemas/UUID'
+        parent_id:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+          description: For nested documents/folders
+        is_folder:
+          type: boolean
+          default: false
+        position:
+          type: integer
+          default: 0
+        version:
+          type: integer
+          minimum: 1
+          description: Optimistic locking version
+        yjs_state:
+          type: string
+          format: byte
+          description: Base64 encoded Yjs document state
+          nullable: true
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        last_edited_by:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+
+    CreateDocumentRequest:
+      type: object
+      required: [title]
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        content:
+          type: string
+        parent_id:
+          $ref: '#/components/schemas/UUID'
+        is_folder:
+          type: boolean
+          default: false
+
+    UpdateDocumentRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        content:
+          type: string
+        parent_id:
+          $ref: '#/components/schemas/UUID'
+        position:
+          type: integer
+        version:
+          type: integer
+          minimum: 1
+          description: Current version for optimistic locking
+
+    DocumentStateResponse:
+      type: object
+      required: [state, version]
+      properties:
+        state:
+          type: string
+          format: byte
+          description: Base64 encoded Yjs document state
+        version:
+          type: integer
+          minimum: 1
+
+    # ==========================================
+    # Task Schemas
+    # ==========================================
+    Task:
+      type: object
+      required: [id, workspace_id, board_id, title, status, position, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        board_id:
+          $ref: '#/components/schemas/UUID'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        description:
+          type: string
+          nullable: true
+        status:
+          type: string
+          enum: [backlog, todo, in_progress, in_review, done]
+          default: backlog
+        priority:
+          type: string
+          enum: [low, medium, high, urgent]
+          default: medium
+        assignee_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/UUID'
+        reporter_id:
+          $ref: '#/components/schemas/UUID'
+        due_date:
+          $ref: '#/components/schemas/Timestamp'
+          nullable: true
+        start_date:
+          $ref: '#/components/schemas/Timestamp'
+          nullable: true
+        estimated_hours:
+          type: number
+          minimum: 0
+          nullable: true
+        actual_hours:
+          type: number
+          minimum: 0
+          nullable: true
+        tags:
+          type: array
+          items:
+            type: string
+          default: []
+        custom_fields:
+          type: object
+          additionalProperties: true
+        depends_on:
+          type: array
+          items:
+            $ref: '#/components/schemas/UUID'
+        position:
+          type: integer
+          default: 0
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+        completed_at:
+          $ref: '#/components/schemas/Timestamp'
+          nullable: true
+
+    TaskBoard:
+      type: object
+      required: [id, workspace_id, name, columns, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/BoardColumn'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    BoardColumn:
+      type: object
+      required: [id, name, status, position]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 50
+        status:
+          type: string
+          enum: [backlog, todo, in_progress, in_review, done]
+        position:
+          type: integer
+        wip_limit:
+          type: integer
+          minimum: 1
+          nullable: true
+
+    CreateTaskRequest:
+      type: object
+      required: [board_id, title]
+      properties:
+        board_id:
+          $ref: '#/components/schemas/UUID'
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        description:
+          type: string
+        status:
+          type: string
+          enum: [backlog, todo, in_progress, in_review, done]
+          default: backlog
+        priority:
+          type: string
+          enum: [low, medium, high, urgent]
+          default: medium
+        assignee_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/UUID'
+        due_date:
+          $ref: '#/components/schemas/Timestamp'
+        tags:
+          type: array
+          items:
+            type: string
+
+    UpdateTaskRequest:
+      type: object
+      properties:
+        title:
+          type: string
+          minLength: 1
+          maxLength: 500
+        description:
+          type: string
+        status:
+          type: string
+          enum: [backlog, todo, in_progress, in_review, done]
+        priority:
+          type: string
+          enum: [low, medium, high, urgent]
+        assignee_ids:
+          type: array
+          items:
+            $ref: '#/components/schemas/UUID'
+        due_date:
+          $ref: '#/components/schemas/Timestamp'
+        tags:
+          type: array
+          items:
+            type: string
+        custom_fields:
+          type: object
+        depends_on:
+          type: array
+          items:
+            $ref: '#/components/schemas/UUID'
+
+    # ==========================================
+    # Comment Schemas
+    # ==========================================
+    Comment:
+      type: object
+      required: [id, workspace_id, author_id, content, created_at, updated_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        author_id:
+          $ref: '#/components/schemas/UUID'
+        content:
+          type: string
+          minLength: 1
+          maxLength: 10000
+        parent_id:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+        document_id:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+        task_id:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+        block_id:
+          type: string
+          nullable: true
+          description: ProseMirror block ID for inline comments
+        selection:
+          type: object
+          nullable: true
+          properties:
+            from:
+              type: integer
+            to:
+              type: integer
+        resolved:
+          type: boolean
+          default: false
+        resolved_by:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+        resolved_at:
+          $ref: '#/components/schemas/Timestamp'
+          nullable: true
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        updated_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    CreateCommentRequest:
+      type: object
+      required: [content]
+      properties:
+        content:
+          type: string
+          minLength: 1
+          maxLength: 10000
+        parent_id:
+          $ref: '#/components/schemas/UUID'
+        document_id:
+          $ref: '#/components/schemas/UUID'
+        task_id:
+          $ref: '#/components/schemas/UUID'
+        block_id:
+          type: string
+        selection:
+          type: object
+          properties:
+            from:
+              type: integer
+            to:
+              type: integer
+
+    # ==========================================
+    # File Schemas
+    # ==========================================
+    File:
+      type: object
+      required: [id, workspace_id, name, mime_type, size, uploaded_by, status, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        mime_type:
+          type: string
+          example: "image/png"
+        size:
+          type: integer
+          minimum: 0
+          maximum: 52428800
+          description: Size in bytes (max 50MB)
+        uploaded_by:
+          $ref: '#/components/schemas/UUID'
+        document_id:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+        task_id:
+          $ref: '#/components/schemas/UUID'
+          nullable: true
+        status:
+          type: string
+          enum: [uploading, scanning, ready, quarantined, failed]
+        scan_result:
+          type: string
+          enum: [clean, infected, pending]
+          nullable: true
+        download_url:
+          type: string
+          format: uri
+          nullable: true
+          description: Signed URL, expires in 1 hour
+        preview_url:
+          type: string
+          format: uri
+          nullable: true
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    UploadFileRequest:
+      type: object
+      required: [name, mime_type, size]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 255
+        mime_type:
+          type: string
+          enum: [image/jpeg, image/png, image/gif, image/webp, application/pdf, text/plain, text/markdown, application/json, text/css, text/javascript, application/typescript]
+        size:
+          type: integer
+          minimum: 1
+          maximum: 52428800
+        document_id:
+          $ref: '#/components/schemas/UUID'
+        task_id:
+          $ref: '#/components/schemas/UUID'
+
+    UploadFileResponse:
+      type: object
+      required: [file_id, upload_url, expires_at]
+      properties:
+        file_id:
+          $ref: '#/components/schemas/UUID'
+        upload_url:
+          type: string
+          format: uri
+          description: Presigned S3 URL for direct upload
+        expires_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    # ==========================================
+    # Search Schemas
+    # ==========================================
+    SearchRequest:
+      type: object
+      required: [query]
+      properties:
+        query:
+          type: string
+          minLength: 1
+          maxLength: 500
+        types:
+          type: array
+          items:
+            type: string
+            enum: [documents, tasks, comments, files]
+          default: [documents, tasks, comments, files]
+        filters:
+          type: object
+          properties:
+            author_ids:
+              type: array
+              items:
+                $ref: '#/components/schemas/UUID'
+            date_from:
+              $ref: '#/components/schemas/Timestamp'
+            date_to:
+              $ref: '#/components/schemas/Timestamp'
+            tags:
+              type: array
+              items:
+                type: string
+        limit:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 20
+        cursor:
+          type: string
+
+    SearchResult:
+      type: object
+      required: [type, id, title, snippet, score]
+      properties:
+        type:
+          type: string
+          enum: [document, task, comment, file]
+        id:
+          $ref: '#/components/schemas/UUID'
+        title:
+          type: string
+        snippet:
+          type: string
+          description: Highlighted excerpt
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+        metadata:
+          type: object
+
+    SearchResponse:
+      type: object
+      required: [results, next_cursor, has_more, total_estimate]
+      properties:
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/SearchResult'
+        next_cursor:
+          type: string
+          nullable: true
+        has_more:
+          type: boolean
+        total_estimate:
+          type: integer
+          minimum: 0
+
+    # ==========================================
+    # Notification Schemas
+    # ==========================================
+    Notification:
+      type: object
+      required: [id, user_id, type, title, body, read, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        user_id:
+          $ref: '#/components/schemas/UUID'
+        type:
+          type: string
+          enum: [mention, comment, task_assigned, task_updated, document_shared, invitation]
+        title:
+          type: string
+        body:
+          type: string
+        data:
+          type: object
+          properties:
+            document_id:
+              $ref: '#/components/schemas/UUID'
+            task_id:
+              $ref: '#/components/schemas/UUID'
+            comment_id:
+              $ref: '#/components/schemas/UUID'
+            workspace_id:
+              $ref: '#/components/schemas/UUID'
+        read:
+          type: boolean
+          default: false
+        read_at:
+          $ref: '#/components/schemas/Timestamp'
+          nullable: true
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+    NotificationPreferences:
+      type: object
+      properties:
+        in_app:
+          type: boolean
+          default: true
+        email:
+          type: boolean
+          default: true
+        push:
+          type: boolean
+          default: false
+        slack:
+          type: boolean
+          default: false
+        discord:
+          type: boolean
+          default: false
+        types:
+          type: object
+          additionalProperties:
+            type: boolean
+          default: {}
+
+    # ==========================================
+    # Webhook Schemas
+    # ==========================================
+    WebhookEvent:
+      type: object
+      required: [id, type, workspace_id, payload, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/UUID'
+        type:
+          type: string
+          enum: [workspace.created, workspace.updated, member.invited, member.joined, member.removed, document.created, document.updated, task.created, task.updated, comment.created, file.uploaded]
+        workspace_id:
+          $ref: '#/components/schemas/UUID'
+        payload:
+          type: object
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+
+  # Standard Error Responses
+  responses:
+    BadRequest:
+      description: Bad request - invalid syntax or missing required fields
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/bad-request"
+            title: "Bad Request"
+            status: 400
+            detail: "Request body must be valid JSON"
+            instance: "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000"
+
+    Unauthorized:
+      description: Unauthorized - missing or invalid authentication
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/unauthorized"
+            title: "Unauthorized"
+            status: 401
+            detail: "Invalid or expired authentication token"
+            instance: "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000"
+
+    Forbidden:
+      description: Forbidden - authenticated but insufficient permissions
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/forbidden"
+            title: "Forbidden"
+            status: 403
+            detail: "You do not have permission to perform this action"
+            instance: "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000"
+
+    NotFound:
+      description: Not found - resource does not exist
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/not-found"
+            title: "Not Found"
+            status: 404
+            detail: "Workspace not found"
+            instance: "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000"
+
+    Conflict:
+      description: Conflict - resource already exists or version mismatch
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/conflict"
+            title: "Conflict"
+            status: 409
+            detail: "Workspace name already exists"
+            instance: "/v1/workspaces"
+            errors:
+              - field: "name"
+                code: "not_unique"
+                message: "Workspace name already exists"
+
+    UnprocessableContent:
+      description: Unprocessable content - validation failed
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/validation-failed"
+            title: "Validation Failed"
+            status: 422
+            detail: "One or more fields failed validation"
+            instance: "/v1/workspaces"
+            errors:
+              - field: "name"
+                code: "too_short"
+                message: "Workspace name must be at least 1 character"
+
+    TooManyRequests:
+      description: Too many requests - rate limit exceeded
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/rate-limited"
+            title: "Too Many Requests"
+            status: 429
+            detail: "Rate limit exceeded. Try again in 60 seconds."
+            instance: "/v1/workspaces"
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+              description: Seconds until rate limit resets
+
+    PayloadTooLarge:
+      description: Payload too large - file exceeds size limit
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/ProblemDetails'
+          example:
+            type: "https://api.teamworkspace.app/errors/payload-too-large"
+            title: "Payload Too Large"
+            status: 413
+            detail: "File size exceeds maximum of 50MB"
+            instance: "/v1/workspaces/550e8400-e29b-41d4-a716-446655440000/files"
+
+paths:
+  /workspaces:
+    get:
+      summary: List workspaces for current user
+      operationId: listWorkspaces
+      tags: [Workspaces]
+      responses:
+        '200':
+          description: List of workspaces
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      summary: Create a new workspace
+      operationId: createWorkspace
+      tags: [Workspaces]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWorkspaceRequest'
+      responses:
+        '201':
+          description: Workspace created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}:
+    get:
+      summary: Get workspace details
+      operationId: getWorkspace
+      tags: [Workspaces]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+      responses:
+        '200':
+          description: Workspace details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    patch:
+      summary: Update workspace
+      operationId: updateWorkspace
+      tags: [Workspaces]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateWorkspaceRequest'
+      responses:
+        '200':
+          description: Updated workspace
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workspace'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      summary: Delete workspace (Owner only)
+      operationId: deleteWorkspace
+      tags: [Workspaces]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '204':
+          description: Workspace deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/members:
+    get:
+      summary: List workspace members
+      operationId: listWorkspaceMembers
+      tags: [Members]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of members
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/WorkspaceMember'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      summary: Invite member to workspace
+      operationId: inviteWorkspaceMember
+      tags: [Members]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InviteMemberRequest'
+      responses:
+        '201':
+          description: Invitation sent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceMember'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/members/{memberId}:
+    patch:
+      summary: Update member role
+      operationId: updateMemberRole
+      tags: [Members]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: memberId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateMemberRoleRequest'
+      responses:
+        '200':
+          description: Role updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkspaceMember'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      summary: Remove member from workspace
+      operationId: removeWorkspaceMember
+      tags: [Members]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: memberId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '204':
+          description: Member removed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/documents:
+    get:
+      summary: List documents in workspace
+      operationId: listDocuments
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: parent_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - name: include_folders
+          in: query
+          schema:
+            type: boolean
+            default: true
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of documents
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      summary: Create document
+      operationId: createDocument
+      tags: [Documents]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateDocumentRequest'
+      responses:
+        '201':
+          description: Document created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/documents/{documentId}:
+    get:
+      summary: Get document with content
+      operationId: getDocument
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/DocumentIdParam'
+      responses:
+        '200':
+          description: Document with content
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    patch:
+      summary: Update document metadata
+      operationId: updateDocument
+      tags: [Documents]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/DocumentIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateDocumentRequest'
+      responses:
+        '200':
+          description: Document updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      summary: Delete document (soft delete)
+      operationId: deleteDocument
+      tags: [Documents]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/DocumentIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '204':
+          description: Document deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/documents/{documentId}/state:
+    get:
+      summary: Get Yjs document state for collaboration
+      operationId: getDocumentState
+      tags: [Documents]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/DocumentIdParam'
+      responses:
+        '200':
+          description: Yjs document state
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentStateResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/tasks:
+    get:
+      summary: List tasks in workspace
+      operationId: listTasks
+      tags: [Tasks]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: board_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [backlog, todo, in_progress, in_review, done]
+        - name: assignee_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of tasks
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      summary: Create task
+      operationId: createTask
+      tags: [Tasks]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateTaskRequest'
+      responses:
+        '201':
+          description: Task created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/tasks/{taskId}:
+    get:
+      summary: Get task details
+      operationId: getTask
+      tags: [Tasks]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/TaskIdParam'
+      responses:
+        '200':
+          description: Task details
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    patch:
+      summary: Update task
+      operationId: updateTask
+      tags: [Tasks]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/TaskIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateTaskRequest'
+      responses:
+        '200':
+          description: Task updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Task'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      summary: Delete task (soft delete)
+      operationId: deleteTask
+      tags: [Tasks]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/TaskIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '204':
+          description: Task deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/comments:
+    get:
+      summary: List comments (with filters)
+      operationId: listComments
+      tags: [Comments]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: document_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - name: task_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - name: parent_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of comments
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Comment'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      summary: Create comment
+      operationId: createComment
+      tags: [Comments]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCommentRequest'
+      responses:
+        '201':
+          description: Comment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/comments/{commentId}:
+    patch:
+      summary: Update comment (author only, within 15 min)
+      operationId: updateComment
+      tags: [Comments]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                content:
+                  type: string
+                  minLength: 1
+                  maxLength: 10000
+      responses:
+        '200':
+          description: Comment updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    delete:
+      summary: Delete comment (author or admin)
+      operationId: deleteComment
+      tags: [Comments]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      responses:
+        '204':
+          description: Comment deleted
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/comments/{commentId}/resolve:
+    post:
+      summary: Resolve/unresolve comment thread
+      operationId: resolveComment
+      tags: [Comments]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: commentId
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [resolved]
+              properties:
+                resolved:
+                  type: boolean
+      responses:
+        '200':
+          description: Comment resolved status updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Comment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/files:
+    get:
+      summary: List files in workspace
+      operationId: listFiles
+      tags: [Files]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - name: document_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - name: task_id
+          in: query
+          schema:
+            $ref: '#/components/schemas/UUID'
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated list of files
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/File'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    post:
+      summary: Initiate file upload
+      operationId: initiateFileUpload
+      tags: [Files]
+      security:
+        - BearerAuth: []
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+        - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UploadFileRequest'
+      responses:
+        '201':
+          description: Upload initiated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UploadFileResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /workspaces/{workspaceId}/search:
+    post:
+      summary: Search across workspace content
+      operationId: searchWorkspace
+      tags: [Search]
+      parameters:
+        - $ref: '#/components/parameters/WorkspaceIdParam'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SearchRequest'
+      responses:
+        '200':
+          description: Search results
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SearchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /notifications:
+    get:
+      summary: List notifications for current user
+      operationId: listNotifications
+      tags: [Notifications]
+      parameters:
+        - name: read
+          in: query
+          schema:
+            type: boolean
+        - $ref: '#/components/parameters/CursorParam'
+        - $ref: '#/components/parameters/LimitParam'
+      responses:
+        '200':
+          description: Paginated notifications
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/PaginatedResponse'
+                  - type: object
+                    properties:
+                      data:
+                        type: array
+                        items:
+                          $ref: '#/components/schemas/Notification'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+    patch:
+      summary: Mark notifications as read
+      operationId: markNotificationsRead
+      tags: [Notifications]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [notification_ids]
+              properties:
+                notification_ids:
+                  type: array
+                  items:
+                    $ref: '#/components/schemas/UUID'
+      responses:
+        '200':
+          description: Notifications marked read
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+
+  /notifications/preferences:
+    get:
+      summary: Get notification preferences
+      operationId: getNotificationPreferences
+      tags: [Notifications]
+      responses:
+        '200':
+          description: Notification preferences
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    patch:
+      summary: Update notification preferences
+      operationId: updateNotificationPreferences
+      tags: [Notifications]
+      security:
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NotificationPreferences'
+      responses:
+        '200':
+          description: Preferences updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NotificationPreferences'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+
+  /webhooks:
+    post:
+      summary: Receive webhook events (for external integrations)
+      operationId: receiveWebhook
+      tags: [Webhooks]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+      responses:
+        '200':
+          description: Webhook received
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'

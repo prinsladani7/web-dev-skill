@@ -1,0 +1,32 @@
+# Dependencies & caches
+node_modules/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.ruff_cache/
+
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Build & generated reports
+dist/
+build/
+coverage/
+release-report.md
+release-report.json
+*.tmp
+*.bak
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+.idea/
